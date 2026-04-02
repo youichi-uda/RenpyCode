@@ -16,6 +16,8 @@ interface AssetInfo {
   type: 'image' | 'audio' | 'video';
   sizeKb: number;
   used: boolean;
+  /** System asset (gui/, presplash) — used by Ren'Py engine, not user scripts */
+  system: boolean;
 }
 
 export class AssetProvider {
@@ -48,13 +50,23 @@ export class AssetProvider {
     // Watch for asset file changes
     this.startWatching();
 
-    await this.refresh();
+    await this.doRefresh();
   }
 
   private async refresh(): Promise<void> {
     if (!this._panel) return;
+    // Ask webview for current UI state before re-rendering.
+    // If the webview hasn't responded within 200ms (e.g. first load), refresh without state.
+    const timeout = setTimeout(() => this.doRefresh(), 200);
+    this._pendingStateTimeout = timeout;
+    this._panel.webview.postMessage({ command: 'getState' });
+  }
+  private _pendingStateTimeout?: NodeJS.Timeout;
+
+  private async doRefresh(state?: { filter?: string; sortCol?: number; sortAsc?: boolean }): Promise<void> {
+    if (!this._panel) return;
     const assets = await this.scanAssets();
-    this._panel.webview.html = this.renderHtml(assets);
+    this._panel.webview.html = this.renderHtml(assets, state);
   }
 
   private startWatching(): void {
@@ -144,7 +156,11 @@ export class AssetProvider {
                      referenced.has(nameNoExt) ||
                      referenced.has(relPath.replace(/^game[/\\]/, ''));
 
-        assets.push({ path: relPath, name: basename, type, sizeKb, used });
+        // Detect system assets (gui framework files and presplash)
+        const gamePath = relPath.replace(/^game[/\\]/, '');
+        const system = /^gui[/\\]/i.test(gamePath) || /^presplash/i.test(basename);
+
+        assets.push({ path: relPath, name: basename, type, sizeKb, used, system });
       }
     }
 
@@ -162,11 +178,12 @@ export class AssetProvider {
     return result;
   }
 
-  private renderHtml(assets: AssetInfo[]): string {
+  private renderHtml(assets: AssetInfo[], state?: { filter?: string; sortCol?: number; sortAsc?: boolean }): string {
     const images = assets.filter(a => a.type === 'image');
     const audio = assets.filter(a => a.type === 'audio');
     const video = assets.filter(a => a.type === 'video');
-    const unused = assets.filter(a => !a.used);
+    const unused = assets.filter(a => !a.used && !a.system);
+    const systemAssets = assets.filter(a => a.system);
     const totalSize = assets.reduce((s, a) => s + a.sizeKb, 0);
 
     return `<!DOCTYPE html>
@@ -197,6 +214,7 @@ export class AssetProvider {
   .type-video { background: #9C27B0; color: white; }
   .status-used { color: #4CAF50; }
   .status-unused { color: #f44336; font-weight: bold; }
+  .status-system { color: #9E9E9E; font-style: italic; }
 </style>
 </head>
 <body>
@@ -206,6 +224,7 @@ export class AssetProvider {
     <div class="summary-item"><div class="summary-value">${audio.length}</div><div class="summary-label">${localize('Audio', '音声')}</div></div>
     <div class="summary-item"><div class="summary-value">${video.length}</div><div class="summary-label">${localize('Video', '動画')}</div></div>
     <div class="summary-item"><div class="summary-value">${unused.length}</div><div class="summary-label">${localize('Unused', '未使用')}</div></div>
+    <div class="summary-item"><div class="summary-value">${systemAssets.length}</div><div class="summary-label">${localize('System', 'システム')}</div></div>
     <div class="summary-item"><div class="summary-value">${Math.round(totalSize / 1024)}MB</div><div class="summary-label">${localize('Total Size', '合計サイズ')}</div></div>
   </div>
 
@@ -215,6 +234,7 @@ export class AssetProvider {
     <button onclick="filterAssets('audio', this)">${localize('Audio', '音声')} (${audio.length})</button>
     <button onclick="filterAssets('video', this)">${localize('Video', '動画')} (${video.length})</button>
     <button onclick="filterAssets('unused', this)">${localize('Unused', '未使用')} (${unused.length})</button>
+    <button onclick="filterAssets('system', this)">${localize('System', 'システム')} (${systemAssets.length})</button>
   </div>
 
   <table id="assetTable">
@@ -226,13 +246,19 @@ export class AssetProvider {
       <th data-col="4" onclick="sortTable(4)">${localize('Path', 'パス')}<span class="sort-arrow"></span></th>
     </tr></thead>
     <tbody>
-      ${assets.map(a => `<tr class="${a.used ? '' : 'unused'}" data-type="${a.type}" data-used="${a.used}" data-path="${a.path}">
+      ${assets.map(a => {
+        const statusClass = a.system ? 'status-system' : (a.used ? 'status-used' : 'status-unused');
+        const statusText = a.system ? localize('⚙ System', '⚙ システム') : (a.used ? localize('✓ Used', '✓ 使用中') : localize('✗ Unused', '✗ 未使用'));
+        const statusSort = a.system ? '2' : (a.used ? '0' : '1');
+        const rowClass = (!a.used && !a.system) ? 'unused' : '';
+        return `<tr class="${rowClass}" data-type="${a.type}" data-used="${a.used}" data-system="${a.system}" data-path="${a.path}">
         <td>${a.name}</td>
         <td><span class="type-badge type-${a.type}">${a.type}</span></td>
         <td data-sort="${a.sizeKb}">${a.sizeKb}KB</td>
-        <td class="${a.used ? 'status-used' : 'status-unused'}" data-sort="${a.used ? '0' : '1'}">${a.used ? localize('✓ Used', '✓ 使用中') : localize('✗ Unused', '✗ 未使用')}</td>
-        <td style="font-size:10px;color:var(--vscode-descriptionForeground)">${a.path}</td>
-      </tr>`).join('\n')}
+        <td class="${statusClass}" data-sort="${statusSort}">${statusText}</td>
+        <td style="color:var(--vscode-descriptionForeground)">${a.path}</td>
+      </tr>`;
+      }).join('\n')}
     </tbody>
   </table>
 
@@ -264,12 +290,15 @@ export class AssetProvider {
       });
     }
 
+    let currentFilter = 'all';
     function filterAssets(type, btn) {
+      currentFilter = type;
       document.querySelectorAll('.filter button').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       document.querySelectorAll('#assetTable tbody tr').forEach(tr => {
         if (type === 'all') { tr.style.display = ''; return; }
-        if (type === 'unused') { tr.style.display = tr.dataset.used === 'false' ? '' : 'none'; return; }
+        if (type === 'unused') { tr.style.display = (tr.dataset.used === 'false' && tr.dataset.system === 'false') ? '' : 'none'; return; }
+        if (type === 'system') { tr.style.display = tr.dataset.system === 'true' ? '' : 'none'; return; }
         tr.style.display = tr.dataset.type === type ? '' : 'none';
       });
     }
@@ -279,18 +308,50 @@ export class AssetProvider {
         vscode.postMessage({ command: 'openFile', path: tr.dataset.path });
       });
     });
+
+    // Listen for state query from extension (before refresh)
+    window.addEventListener('message', event => {
+      const msg = event.data;
+      if (msg.command === 'getState') {
+        vscode.postMessage({ command: 'stateResponse', filter: currentFilter, sortCol: currentSort.col, sortAsc: currentSort.asc });
+      }
+    });
+
+    // Restore saved state on load
+    const savedState = ${JSON.stringify(state || null)};
+    if (savedState) {
+      if (savedState.sortCol !== undefined && savedState.sortCol !== 0) {
+        currentSort = { col: savedState.sortCol, asc: !savedState.sortAsc };
+        sortTable(savedState.sortCol);
+      } else if (savedState.sortCol === 0 && !savedState.sortAsc) {
+        currentSort = { col: 0, asc: true };
+        sortTable(0);
+      }
+      if (savedState.filter && savedState.filter !== 'all') {
+        const btns = document.querySelectorAll('.filter button');
+        const filterMap = ['all', 'image', 'audio', 'video', 'unused', 'system'];
+        const idx = filterMap.indexOf(savedState.filter);
+        if (idx >= 0 && btns[idx]) filterAssets(savedState.filter, btns[idx]);
+      }
+    }
   </script>
 </body>
 </html>`;
   }
 
-  private async handleMessage(msg: { command: string; path?: string }): Promise<void> {
+  private async handleMessage(msg: { command: string; path?: string; filter?: string; sortCol?: number; sortAsc?: boolean }): Promise<void> {
     if (msg.command === 'openFile' && msg.path) {
       const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
       if (workspaceFolder) {
         const fileUri = vscode.Uri.joinPath(workspaceFolder.uri, msg.path);
         await vscode.commands.executeCommand('vscode.open', fileUri);
       }
+    } else if (msg.command === 'stateResponse') {
+      if (this._pendingStateTimeout) {
+        clearTimeout(this._pendingStateTimeout);
+        this._pendingStateTimeout = undefined;
+      }
+      await this.doRefresh({ filter: msg.filter, sortCol: msg.sortCol, sortAsc: msg.sortAsc });
     }
   }
 

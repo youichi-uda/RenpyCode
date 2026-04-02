@@ -535,7 +535,7 @@ export class CharacterWizard {
 
   <!-- Create form -->
   <div class="create-form" id="createForm">
-    <h3>${localize('Define New Character', '新規キャラクター定義')}</h3>
+    <h3 id="formTitle">${localize('Define New Character', '新規キャラクター定義')}</h3>
     <div class="form-row">
       <label>${localize('Variable Name', '変数名')}</label>
       <input type="text" id="newVar" placeholder="e.g. e, sylvie" spellcheck="false" />
@@ -695,7 +695,7 @@ export class CharacterWizard {
 
     <div id="previewCode" class="preview-code" style="display:none"></div>
     <div class="form-actions">
-      <button class="btn-primary" onclick="createCharacter()">${localize('Insert Definition', '定義を挿入')}</button>
+      <button class="btn-primary" id="submitBtn" onclick="submitCharacter()">${localize('Insert Definition', '定義を挿入')}</button>
       <button class="btn-secondary" onclick="previewDefinition()">${localize('Preview', 'プレビュー')}</button>
       <button class="btn-secondary" onclick="toggleCreateForm()">${localize('Cancel', 'キャンセル')}</button>
     </div>
@@ -709,6 +709,7 @@ export class CharacterWizard {
     </div>
     <dl class="detail-props" id="detailProps"></dl>
     <div class="detail-actions">
+      <button onclick="editCharacter()">${localize('Edit Character', 'キャラクター編集')}</button>
       <button onclick="goToDefinition()">${localize('Go to Definition', '定義に移動')}</button>
       <button onclick="copyDefinition()">${localize('Copy Define Statement', 'define文をコピー')}</button>
     </div>
@@ -863,10 +864,123 @@ export class CharacterWizard {
       }
     }
 
+    let editMode = null; // null = create, { file, line, variable } = editing
+
     function toggleCreateForm() {
       const form = document.getElementById('createForm');
       form.classList.toggle('visible');
       document.getElementById('previewCode').style.display = 'none';
+      if (!form.classList.contains('visible')) {
+        resetForm();
+      }
+    }
+
+    function resetForm() {
+      editMode = null;
+      document.getElementById('formTitle').textContent = '${localize('Define New Character', '新規キャラクター定義')}';
+      document.getElementById('submitBtn').textContent = '${localize('Insert Definition', '定義を挿入')}';
+      document.getElementById('newVar').disabled = false;
+      ['newVar','newName','newColor','newImage','newVoiceTag','newKind',
+       'newWhoFont','newWhoSize','newWhoColor','newWhoOutlines',
+       'newWhatFont','newWhatSize','newWhatColor','newWhatOutlines','newWhatTextAlign','newWhatPrefix','newWhatSuffix',
+       'newWindowBg','newWindowLeftPad','newWindowTopPad','newWindowMargin','newWindowYmin',
+       'newMultiple','newCtc','newCtcPosition','newCallback'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+      });
+      ['newWhoBold','newWhoItalic','newDynamic','newRetain'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.checked = false;
+      });
+      document.getElementById('newColorPicker').value = '#c8ffc8';
+      document.getElementById('newColor').value = '#c8ffc8';
+    }
+
+    function editCharacter() {
+      if (!selectedChar) return;
+      editMode = { file: selectedChar.file, line: selectedChar.line, variable: selectedChar.variable };
+
+      // Show form and set title
+      const form = document.getElementById('createForm');
+      form.classList.add('visible');
+      document.getElementById('formTitle').textContent = '${localize('Edit Character', 'キャラクター編集')}' + ': ' + selectedChar.displayName;
+      document.getElementById('submitBtn').textContent = '${localize('Update Definition', '定義を更新')}';
+
+      // Populate fields
+      function setVal(id, v) { const el = document.getElementById(id); if (el && v) el.value = v; }
+      function setCheck(id, v) { const el = document.getElementById(id); if (el) el.checked = v === 'True' || v === true; }
+
+      setVal('newVar', selectedChar.variable);
+      document.getElementById('newVar').disabled = true; // Can't change variable name in edit
+      setVal('newName', selectedChar.displayName);
+      if (selectedChar.color) {
+        setVal('newColor', selectedChar.color);
+        try { document.getElementById('newColorPicker').value = selectedChar.color; } catch(e) {}
+      }
+      setVal('newImage', selectedChar.imageTag);
+      setVal('newVoiceTag', selectedChar.voiceTag);
+      setVal('newKind', selectedChar.kind);
+
+      // Who
+      setVal('newWhoFont', selectedChar.whoFont);
+      setVal('newWhoSize', selectedChar.whoSize);
+      if (selectedChar.whoColor) {
+        setVal('newWhoColor', selectedChar.whoColor);
+        try { document.getElementById('newWhoColorPicker').value = selectedChar.whoColor; } catch(e) {}
+      }
+      setVal('newWhoOutlines', selectedChar.whoOutlines);
+      setCheck('newWhoBold', selectedChar.whoBold);
+      setCheck('newWhoItalic', selectedChar.whoItalic);
+
+      // What
+      setVal('newWhatFont', selectedChar.whatFont);
+      setVal('newWhatSize', selectedChar.whatSize);
+      if (selectedChar.whatColor) {
+        setVal('newWhatColor', selectedChar.whatColor);
+        try { document.getElementById('newWhatColorPicker').value = selectedChar.whatColor; } catch(e) {}
+      }
+      setVal('newWhatOutlines', selectedChar.whatOutlines);
+      setVal('newWhatTextAlign', selectedChar.whatTextAlign);
+      setVal('newWhatPrefix', selectedChar.whatPrefix);
+      setVal('newWhatSuffix', selectedChar.whatSuffix);
+
+      // Window
+      setVal('newWindowBg', selectedChar.windowBackground);
+      setVal('newWindowLeftPad', selectedChar.windowLeftPadding);
+      setVal('newWindowTopPad', selectedChar.windowTopPadding);
+      setVal('newWindowMargin', selectedChar.windowMargin);
+      setVal('newWindowYmin', selectedChar.windowYminimum);
+
+      // Advanced
+      setCheck('newDynamic', selectedChar.dynamic);
+      setCheck('newRetain', selectedChar.retain);
+      setVal('newMultiple', selectedChar.multiple);
+      setVal('newCtc', selectedChar.ctc);
+      setVal('newCtcPosition', selectedChar.ctcPosition);
+      setVal('newCallback', selectedChar.callback);
+
+      // Open advanced section if any advanced fields are populated
+      const hasAdvanced = selectedChar.whoFont || selectedChar.whoSize || selectedChar.whoColor || selectedChar.whoOutlines ||
+        selectedChar.whoBold || selectedChar.whoItalic || selectedChar.whatFont || selectedChar.whatSize || selectedChar.whatColor ||
+        selectedChar.whatOutlines || selectedChar.whatTextAlign || selectedChar.whatPrefix || selectedChar.whatSuffix ||
+        selectedChar.windowBackground || selectedChar.windowLeftPadding || selectedChar.windowTopPadding ||
+        selectedChar.windowMargin || selectedChar.windowYminimum || selectedChar.kind || selectedChar.dynamic ||
+        selectedChar.retain || selectedChar.multiple || selectedChar.ctc || selectedChar.ctcPosition || selectedChar.callback;
+      if (hasAdvanced) {
+        document.getElementById('advSection').classList.add('open');
+        document.getElementById('advArrow').classList.add('open');
+      }
+
+      // Scroll to form
+      form.scrollIntoView({ behavior: 'smooth' });
+    }
+
+    function submitCharacter() {
+      if (editMode) {
+        vscode.postMessage({ command: 'updateCharacter', params: collectFormParams(), file: editMode.file, line: editMode.line });
+      } else {
+        createCharacter();
+      }
     }
 
     function toggleAdvanced() {
@@ -1026,6 +1140,29 @@ export class CharacterWizard {
       case 'insertCharacter': {
         if (!msg.statement) return;
         await this.insertCharacterStatement(msg.statement);
+        setTimeout(() => this.refresh(), 500);
+        break;
+      }
+
+      case 'updateCharacter': {
+        const statement = buildDefineStatement(msg.params);
+        if (!statement) {
+          const text = localize('Please fill in Variable Name and Display Name.', '変数名と表示名を入力してください。');
+          this._panel?.webview.postMessage({ command: 'previewResult', text });
+          return;
+        }
+        if (!workspaceFolder || !msg.file) return;
+        const fileUri = vscode.Uri.joinPath(workspaceFolder.uri, msg.file);
+        const doc = await vscode.workspace.openTextDocument(fileUri);
+        const edit = new vscode.WorkspaceEdit();
+        const line = msg.line as number;
+        const lineRange = doc.lineAt(line).range;
+        edit.replace(doc.uri, lineRange, statement);
+        await vscode.workspace.applyEdit(edit);
+        await doc.save();
+        vscode.window.showInformationMessage(
+          localize('Character definition updated.', 'キャラクター定義を更新しました。'),
+        );
         setTimeout(() => this.refresh(), 500);
         break;
       }
