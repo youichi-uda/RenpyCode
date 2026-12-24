@@ -5,6 +5,7 @@
  */
 
 import * as vscode from 'vscode';
+import { continuationLines, indentOf, isFiller, quoteText, statementEnd } from '../edit/rpy-text';
 import { ProjectIndex, RenpyNode, LABEL_REF_COMMANDS } from '../parser/types';
 import { localize } from '../language/i18n';
 
@@ -91,14 +92,7 @@ export class RefactorProvider {
       });
       if (!text) return;
 
-      const line = editor.selection.active.line;
-      const indent = '    ';
-      await editor.edit(editBuilder => {
-        editBuilder.insert(
-          new vscode.Position(line + 1, 0),
-          `${indent}"${text}"\n`,
-        );
-      });
+      await this.insertStatement(editor, quoteText(text));
       return;
     }
 
@@ -121,14 +115,22 @@ export class RefactorProvider {
 
     if (!text) return;
 
-    const line = editor.selection.active.line;
-    const indent = '    ';
-    await editor.edit(editBuilder => {
-      editBuilder.insert(
-        new vscode.Position(line + 1, 0),
-        `${indent}${selected.label} "${text}"\n`,
-      );
-    });
+    await this.insertStatement(editor, `${selected.label} ${quoteText(text)}`);
+  }
+
+  /** Insert a statement after the one the cursor is in, at the same level. */
+  private async insertStatement(editor: vscode.TextEditor, statement: string): Promise<void> {
+    const doc = editor.document;
+    const lines = doc.getText().split(/\r?\n/);
+    const cont = continuationLines(lines);
+    let first = editor.selection.active.line;
+    while (first > 0 && cont[first]) first--;
+    const last = statementEnd(lines, first, cont) - 1;
+    let from = first;
+    while (from > 0 && (isFiller(lines[from]) || cont[from])) from--;
+    let indent = lines[from].slice(0, indentOf(lines[from]));
+    if (/:\s*(#.*)?$/.test(lines[from])) indent += '    ';
+    await editor.edit(b => b.insert(doc.lineAt(last).range.end, `\n${indent || '    '}${statement}`));
   }
 
   private findJumpTargets(nodes: RenpyNode[], queue: string[], visited: Set<string>): void {

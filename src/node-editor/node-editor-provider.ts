@@ -9,6 +9,7 @@ import { EditorNode, EditorEdge, EditorGraph, WebViewMessage } from './node-edit
 import { autoLayout } from './node-editor-layout';
 import { NodeEditorCodegen } from './node-editor-codegen';
 import { renderNodeEditorHtml } from './node-editor-html';
+import { StoryEditError } from '../edit/story-edits';
 import { localize } from '../language/i18n';
 
 export class NodeEditorProvider {
@@ -16,8 +17,7 @@ export class NodeEditorProvider {
   private _currentGraph?: EditorGraph;
   private _codegen: NodeEditorCodegen;
   private _isUpdating = false;
-  private _undoStack: EditorGraph[] = [];
-  private _redoStack: EditorGraph[] = [];
+  private _queue: Promise<void> = Promise.resolve();
   private _positions = new Map<string, { x: number; y: number }>();
 
   constructor(
@@ -45,7 +45,10 @@ export class NodeEditorProvider {
     );
 
     this._panel.onDidDispose(() => { this._panel = undefined; });
-    this._panel.webview.onDidReceiveMessage(msg => this.handleMessage(msg));
+    this._panel.webview.onDidReceiveMessage(msg => {
+      // One at a time: an edit has to see the text the one before it left.
+      this._queue = this._queue.then(() => this.handleMessage(msg)).catch(e => this.showError(e));
+    });
 
     this.refresh();
   }
@@ -235,61 +238,43 @@ export class NodeEditorProvider {
         break;
       }
 
-      case 'createLabel': {
-        this.pushUndo();
-        this._isUpdating = true;
-        await this._codegen.createLabel(msg.name, msg.afterLabel);
-        this._isUpdating = false;
-        // Refresh after a delay to let the indexer catch up
-        setTimeout(() => this.onIndexUpdated(), 500);
+      case 'createLabel':
+        await this.edit(() => this._codegen.createLabel(msg.name, msg.afterLabel));
+        break;
+
+      case 'createMenu':
+        await this.edit(() => this._codegen.createMenu(msg.parentLabel, msg.choices));
+        break;
+
+      case 'connect':
+        await this.edit(() => this._codegen.connect(msg.from, msg.to, msg.edgeType));
+        break;
+
+      case 'disconnect':
+        await this.edit(() => this._codegen.disconnect(msg.from, msg.to));
+        break;
+
+      case 'deleteNodes': {
+        if (msg.nodeIds.length === 0 || !(await this.confirmDelete(msg.nodeIds))) return;
+        if (await this.edit(() => this._codegen.deleteNodes(msg.nodeIds))) {
+          for (const id of msg.nodeIds) this._positions.delete(id);
+        }
         break;
       }
 
-      case 'createMenu': {
-        this.pushUndo();
-        this._isUpdating = true;
-        await this._codegen.createMenu(msg.parentLabel, msg.choices);
-        this._isUpdating = false;
-        setTimeout(() => this.onIndexUpdated(), 500);
+      case 'requestDialogue': {
+        try {
+          const lines = await this._codegen.readDialogue(msg.nodeId);
+          this._panel?.webview.postMessage({ type: 'dialogue', nodeId: msg.nodeId, lines });
+        } catch (e) {
+          this.showError(e);
+        }
         break;
       }
 
-      case 'connect': {
-        this.pushUndo();
-        this._isUpdating = true;
-        await this._codegen.connect(msg.from, msg.to, msg.edgeType);
-        this._isUpdating = false;
-        setTimeout(() => this.onIndexUpdated(), 500);
+      case 'editDialogue':
+        await this.edit(() => this._codegen.editDialogue(msg.nodeId, msg.before, msg.lines));
         break;
-      }
-
-      case 'disconnect': {
-        this.pushUndo();
-        this._isUpdating = true;
-        await this._codegen.disconnect(msg.from, msg.to);
-        this._isUpdating = false;
-        setTimeout(() => this.onIndexUpdated(), 500);
-        break;
-      }
-
-      case 'deleteNode': {
-        this.pushUndo();
-        this._isUpdating = true;
-        await this._codegen.deleteNode(msg.nodeId);
-        this._isUpdating = false;
-        this._positions.delete(msg.nodeId);
-        setTimeout(() => this.onIndexUpdated(), 500);
-        break;
-      }
-
-      case 'editDialogue': {
-        this.pushUndo();
-        this._isUpdating = true;
-        await this._codegen.editDialogue(msg.nodeId, msg.lines);
-        this._isUpdating = false;
-        setTimeout(() => this.onIndexUpdated(), 500);
-        break;
-      }
 
       case 'renameLabel': {
         vscode.commands.executeCommand('renpyCode.renameSymbol');
@@ -320,32 +305,70 @@ export class NodeEditorProvider {
         break;
       }
 
-      case 'undo': {
-        if (this._undoStack.length > 0) {
-          this._redoStack.push(this._currentGraph!);
-          this._currentGraph = this._undoStack.pop()!;
-          this._panel?.webview.postMessage({ type: 'fullGraph', graph: this._currentGraph });
-        }
+      case 'undo':
+        await this.edit(() => this._codegen.undo());
         break;
-      }
 
-      case 'redo': {
-        if (this._redoStack.length > 0) {
-          this._undoStack.push(this._currentGraph!);
-          this._currentGraph = this._redoStack.pop()!;
-          this._panel?.webview.postMessage({ type: 'fullGraph', graph: this._currentGraph });
-        }
+      case 'redo':
+        await this.edit(() => this._codegen.redo());
         break;
-      }
     }
   }
 
-  private pushUndo(): void {
-    if (this._currentGraph) {
-      this._undoStack.push(JSON.parse(JSON.stringify(this._currentGraph)));
-      this._redoStack = [];
-      if (this._undoStack.length > 50) this._undoStack.shift();
+  /** Run one operation, redraw, and tell the user when it could not be done. */
+  private async edit(operation: () => Promise<unknown>): Promise<boolean> {
+    this._isUpdating = true;
+    try {
+      await operation();
+      return true;
+    } catch (e) {
+      this.showError(e);
+      return false;
+    } finally {
+      this._isUpdating = false;
+      // Refresh after a delay to let the indexer catch up
+      setTimeout(() => this.onIndexUpdated(), 500);
     }
+  }
+
+  private async confirmDelete(names: string[]): Promise<boolean> {
+    let lines = 0;
+    try {
+      for (const name of names) lines += await this._codegen.lineCount(name);
+    } catch (e) {
+      this.showError(e);
+      return false;
+    }
+    const button = localize('Delete', '削除');
+    const list = names.length > 5 ? `${names.slice(0, 5).join(', ')}, …` : names.join(', ');
+    return button === await vscode.window.showWarningMessage(
+      names.length === 1
+        ? localize(`Delete the label "${list}"?`, `ラベル「${list}」を削除しますか？`)
+        : localize(`Delete ${names.length} labels? (${list})`, `${names.length} 個のラベルを削除しますか？（${list}）`),
+      {
+        modal: true,
+        detail: localize(
+          `This removes ${lines} lines of script, and the jumps and calls to it. Ctrl+Z in the Story Editor brings them back.`,
+          `スクリプト ${lines} 行と、ここへの jump・call を消します。ストーリーエディタの Ctrl+Z で戻せます。`,
+        ),
+      },
+      button,
+    );
+  }
+
+  private showError(e: unknown): void {
+    let message = e instanceof Error ? e.message : String(e);
+    if (e instanceof StoryEditError) {
+      const d = e.detail;
+      message = {
+        noLabel: localize(`The label "${d}" was not found in its file.`, `ラベル「${d}」がファイルに見つかりません。`),
+        badName: localize(`"${d}" cannot be used as a label name.`, `「${d}」はラベル名に使えません。`),
+        nameTaken: localize(`There is already a label named "${d}".`, `「${d}」というラベルはすでにあります。`),
+        changed: localize(`"${d}" was changed in the meantime. Nothing was edited; please try again.`, `「${d}」はその後に変更されています。何も書き換えていません。もう一度お試しください。`),
+        notDialogue: localize(`This is not a dialogue line: ${d}  (write: speaker "text", or "text")`, `セリフの行ではありません: ${d}（書き方: 話者 "本文" または "本文"）`),
+      }[e.code];
+    }
+    vscode.window.showErrorMessage(localize(`Story Editor: ${message}`, `ストーリーエディタ: ${message}`));
   }
 
   dispose(): void {

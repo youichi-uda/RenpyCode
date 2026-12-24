@@ -51,6 +51,11 @@ const RE_PASS = /^pass\s*$/;
 const RE_DIALOGUE = /^(\w+)\s+"((?:[^"\\]|\\.)*)"\s*$/;
 const RE_NARRATION = /^"((?:[^"\\]|\\.)*)"\s*$/;
 
+/** Where the name after the first keyword starts: the `e` of `define e`, not the one in `define`. */
+function nameStart(content: string, name: string): number {
+  return content.indexOf(name, content.search(/\s/));
+}
+
 export class Parser {
   private file: string;
 
@@ -296,7 +301,7 @@ export class Parser {
         raw: line.raw,
         children: [],
         name: m[1].trim(),
-        nameRange: this.substringRange(line, content.indexOf(m[1]), m[1].length),
+        nameRange: this.substringRange(line, nameStart(content, m[1]), m[1].length),
       };
       const children = this.collectChildren(lines, idx, errors);
       node.children = children.nodes;
@@ -312,7 +317,7 @@ export class Parser {
         raw: line.raw,
         children: [],
         name: m[1],
-        nameRange: this.substringRange(line, content.indexOf(m[1]), m[1].length),
+        nameRange: this.substringRange(line, nameStart(content, m[1]), m[1].length),
         parameters: m[2],
       };
       const children = this.collectChildren(lines, idx, errors);
@@ -329,7 +334,7 @@ export class Parser {
         raw: line.raw,
         children: [],
         name: m[1],
-        nameRange: this.substringRange(line, content.indexOf(m[1]), m[1].length),
+        nameRange: this.substringRange(line, nameStart(content, m[1]), m[1].length),
         parent: m[2],
       };
       const children = this.collectChildren(lines, idx, errors);
@@ -346,7 +351,7 @@ export class Parser {
         raw: line.raw,
         children: [],
         name: m[1],
-        nameRange: this.substringRange(line, content.indexOf(m[1]), m[1].length),
+        nameRange: this.substringRange(line, nameStart(content, m[1]), m[1].length),
       };
       const children = this.collectChildren(lines, idx, errors);
       node.children = children.nodes;
@@ -380,7 +385,7 @@ export class Parser {
         raw: line.raw,
         children: [],
         name: m[1].trim(),
-        nameRange: this.substringRange(line, content.indexOf(m[1]), m[1].length),
+        nameRange: this.substringRange(line, nameStart(content, m[1]), m[1].length),
         value: m[2],
       };
       return { node, nextIndex: idx + 1 };
@@ -395,7 +400,7 @@ export class Parser {
         raw: line.raw,
         children: [],
         name: m[1],
-        nameRange: this.substringRange(line, content.indexOf(m[1]), m[1].length),
+        nameRange: this.substringRange(line, nameStart(content, m[1]), m[1].length),
         value: m[2],
         valueRange: this.substringRange(line, content.lastIndexOf(m[2]), m[2].length),
       };
@@ -411,7 +416,7 @@ export class Parser {
         raw: line.raw,
         children: [],
         name: m[1],
-        nameRange: this.substringRange(line, content.indexOf(m[1]), m[1].length),
+        nameRange: this.substringRange(line, nameStart(content, m[1]), m[1].length),
         value: m[2],
         valueRange: this.substringRange(line, content.lastIndexOf(m[2]), m[2].length),
       };

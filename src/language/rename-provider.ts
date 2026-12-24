@@ -5,7 +5,9 @@
  */
 
 import * as vscode from 'vscode';
-import { ProjectIndex, RenpyNode, LABEL_REF_COMMANDS } from '../parser/types';
+import { ProjectIndex } from '../parser/types';
+import { findRenamePlaces, RenameKind } from '../edit/rename';
+import { localize } from './i18n';
 import { LicenseManager } from '../license/license-manager';
 
 export class RenpyRenameProvider implements vscode.RenameProvider {
@@ -49,158 +51,41 @@ export class RenpyRenameProvider implements vscode.RenameProvider {
 
     const oldName = document.getText(range);
     const index = this.getIndex();
+    const kind: RenameKind | undefined = index.labels.has(oldName) ? 'label'
+      : index.characters.has(oldName) ? 'character'
+        : index.screens.has(oldName) ? 'screen' : undefined;
+    if (!kind || newName === oldName) return undefined;
+    if (!/^[^\W\d]\w*$/.test(newName)) {
+      throw new Error(localize(`"${newName}" cannot be used as a name.`, `「${newName}」は名前に使えません。`));
+    }
+    const taken = { label: index.labels, character: index.characters, screen: index.screens }[kind];
+    if (taken.has(newName)) {
+      throw new Error(localize(`"${newName}" already exists.`, `「${newName}」はすでにあります。`));
+    }
+
+    // Look in the text of every file as it is now. The index can be older than
+    // the file (after a git pull, say), and its positions would then be wrong.
     const edit = new vscode.WorkspaceEdit();
-
-    // ── Rename label ──
-    if (index.labels.has(oldName)) {
-      this.renameLabelAll(oldName, newName, index, edit);
-      return edit;
+    const unsure: string[] = [];
+    const open = new Map(vscode.workspace.textDocuments.map(d => [d.uri.fsPath, d]));
+    const files = await vscode.workspace.findFiles('**/*.{rpy,rpym}', '{**/node_modules/**,**/_mcp/**}');
+    for (const uri of files) {
+      const text = open.get(uri.fsPath)?.getText()
+        ?? new TextDecoder('utf-8').decode(await vscode.workspace.fs.readFile(uri));
+      const found = findRenamePlaces(text.split(/\r?\n/), kind, oldName);
+      for (const p of found.places) {
+        edit.replace(uri, new vscode.Range(p.line, p.column, p.line, p.column + oldName.length), newName);
+      }
+      for (const p of found.unsure) unsure.push(`${vscode.workspace.asRelativePath(uri)}:${p.line + 1}`);
     }
 
-    // ── Rename character ──
-    if (index.characters.has(oldName)) {
-      this.renameCharacterAll(oldName, newName, index, edit);
-      return edit;
+    if (unsure.length > 0) {
+      const list = unsure.slice(0, 5).join(', ') + (unsure.length > 5 ? ', …' : '');
+      vscode.window.showWarningMessage(localize(
+        `"${oldName}" is also used in Python code, which was not renamed. Please check ${unsure.length} place(s): ${list}`,
+        `「${oldName}」は Python のコードでも使われています。そこは変更していません。${unsure.length} か所を確認してください: ${list}`,
+      ));
     }
-
-    // ── Rename screen ──
-    if (index.screens.has(oldName)) {
-      this.renameScreenAll(oldName, newName, index, edit);
-      return edit;
-    }
-
-    return undefined;
-  }
-
-  private renameLabelAll(oldName: string, newName: string, index: ProjectIndex, edit: vscode.WorkspaceEdit): void {
-    for (const [filePath, parsed] of index.files) {
-      const uri = this.resolveUri(filePath);
-      const text = this.getFileText(parsed.nodes);
-
-      // Rename label definitions
-      if (parsed.labels.has(oldName)) {
-        const labelNode = parsed.labels.get(oldName)!;
-        edit.replace(uri, new vscode.Range(
-          labelNode.nameRange.start.line, labelNode.nameRange.start.column,
-          labelNode.nameRange.end.line, labelNode.nameRange.end.column,
-        ), newName);
-      }
-
-      // Rename jump/call references
-      this.renameInNodes(parsed.nodes, uri, edit, (node) => {
-        if (node.type === 'command' && LABEL_REF_COMMANDS.has(node.command) && node.target === oldName && node.targetRange) {
-          return { range: node.targetRange, newText: newName };
-        }
-        return undefined;
-      });
-    }
-  }
-
-  private renameCharacterAll(oldName: string, newName: string, index: ProjectIndex, edit: vscode.WorkspaceEdit): void {
-    for (const [filePath, parsed] of index.files) {
-      const uri = this.resolveUri(filePath);
-
-      // Rename define statement
-      if (parsed.characters.has(oldName)) {
-        const defNode = parsed.characters.get(oldName)!;
-        edit.replace(uri, new vscode.Range(
-          defNode.nameRange.start.line, defNode.nameRange.start.column,
-          defNode.nameRange.end.line, defNode.nameRange.end.column,
-        ), newName);
-      }
-
-      // Rename dialogue references
-      this.renameInNodes(parsed.nodes, uri, edit, (node) => {
-        if (node.type === 'dialogue' && node.character === oldName) {
-          return { range: node.characterRange, newText: newName };
-        }
-        return undefined;
-      });
-    }
-  }
-
-  private renameScreenAll(oldName: string, newName: string, index: ProjectIndex, edit: vscode.WorkspaceEdit): void {
-    for (const [filePath, parsed] of index.files) {
-      const uri = this.resolveUri(filePath);
-
-      // Rename screen definitions
-      if (parsed.screens.has(oldName)) {
-        const screenNode = parsed.screens.get(oldName)!;
-        edit.replace(uri, new vscode.Range(
-          screenNode.nameRange.start.line, screenNode.nameRange.start.column,
-          screenNode.nameRange.end.line, screenNode.nameRange.end.column,
-        ), newName);
-      }
-
-      // Rename "use screen" / "show screen" / "call screen" references in raw text
-      for (let i = 0; i < parsed.nodes.length; i++) {
-        this.renameScreenRefInNodes(parsed.nodes, oldName, newName, uri, edit);
-      }
-    }
-  }
-
-  private renameScreenRefInNodes(
-    nodes: RenpyNode[],
-    oldName: string,
-    newName: string,
-    uri: vscode.Uri,
-    edit: vscode.WorkspaceEdit,
-  ): void {
-    for (const node of nodes) {
-      const trimmed = node.raw.trimStart();
-      const indent = node.raw.length - trimmed.length;
-
-      // "use oldName" or "show screen oldName" or "call screen oldName"
-      const patterns = [
-        { prefix: 'use ', offset: 4 },
-        { prefix: 'show screen ', offset: 12 },
-        { prefix: 'call screen ', offset: 12 },
-      ];
-
-      for (const { prefix, offset } of patterns) {
-        if (trimmed.startsWith(prefix + oldName)) {
-          const col = indent + offset;
-          edit.replace(uri, new vscode.Range(
-            node.line, col,
-            node.line, col + oldName.length,
-          ), newName);
-        }
-      }
-
-      if (node.children.length > 0) {
-        this.renameScreenRefInNodes(node.children, oldName, newName, uri, edit);
-      }
-    }
-  }
-
-  private renameInNodes(
-    nodes: RenpyNode[],
-    uri: vscode.Uri,
-    edit: vscode.WorkspaceEdit,
-    matcher: (node: RenpyNode) => { range: import('../parser/types').Range; newText: string } | undefined,
-  ): void {
-    for (const node of nodes) {
-      const result = matcher(node);
-      if (result) {
-        edit.replace(uri, new vscode.Range(
-          result.range.start.line, result.range.start.column,
-          result.range.end.line, result.range.end.column,
-        ), result.newText);
-      }
-      if (node.children.length > 0) {
-        this.renameInNodes(node.children, uri, edit, matcher);
-      }
-    }
-  }
-
-  private resolveUri(file: string): vscode.Uri {
-    const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
-    return workspaceFolder
-      ? vscode.Uri.joinPath(workspaceFolder.uri, file)
-      : vscode.Uri.file(file);
-  }
-
-  private getFileText(nodes: RenpyNode[]): string {
-    return nodes.map(n => n.raw).join('\n');
+    return edit;
   }
 }

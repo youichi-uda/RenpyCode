@@ -6,16 +6,12 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
-import * as crypto from 'crypto';
+import { Dialogue, findDialogue, translatedIds } from '../edit/translate-id';
 import { localize } from '../language/i18n';
 
-interface DialogueLine {
-  file: string;
-  line: number;
-  label: string;
-  speaker: string;
-  text: string;
-}
+type DialogueLine = Dialogue & { file: string };
+
+interface GenerationResult { generated: number; repaired: number; skipped: number }
 
 interface LanguageStats {
   language: string;
@@ -25,20 +21,10 @@ interface LanguageStats {
   files: string[];  // relative paths of translation .rpy files
 }
 
-/** Keywords that look like dialogue but aren't (word "string" pattern) */
-const NON_DIALOGUE_KEYWORDS = new Set([
-  'voice', 'play', 'queue', 'stop', 'define', 'default', 'image',
-  'show', 'hide', 'scene', 'call', 'jump', 'return', 'pass', 'with',
-  'if', 'elif', 'else', 'while', 'for', 'init', 'python', 'screen',
-  'transform', 'style', 'translate', 'label', 'menu', 'nvl', 'use',
-  'has', 'add', 'on', 'action', 'at', 'as', 'behind', 'onlayer',
-  'zorder', 'old', 'new',
-]);
-
-/** Snapshot of file states before stub generation, for undo. */
+/** What the last stub generation did to each file, for undo. */
 interface GenerationSnapshot {
-  /** Map from absolute file path → original content (null = file didn't exist). */
-  files: Map<string, string | null>;
+  /** Absolute path → text before (null = the file did not exist) and after. */
+  files: Map<string, { before: string | null; after: string }>;
 }
 
 export class TranslationProvider {
@@ -80,76 +66,15 @@ export class TranslationProvider {
     if (!workspaceFolder) return [];
 
     const sourceFiles = await vscode.workspace.findFiles('game/**/*.rpy', '{**/tl/**,**/_mcp/**}');
+    sourceFiles.sort((a, b) => (a.fsPath < b.fsPath ? -1 : 1));
     const dialogue: DialogueLine[] = [];
+    const used = new Set<string>();
 
     for (const file of sourceFiles) {
       try {
         const content = fs.readFileSync(file.fsPath, 'utf-8');
-        const relPath = vscode.workspace.asRelativePath(file);
-        const lines = content.split(/\r?\n/);
-
-        let currentLabel = '';
-        let inPythonBlock = false;
-        let pythonIndent = 0;
-
-        for (let i = 0; i < lines.length; i++) {
-          const line = lines[i];
-          const indent = line.length - line.trimStart().length;
-          const trimmed = line.trimStart();
-
-          if (trimmed === '' || trimmed.startsWith('#')) continue;
-
-          // Track python blocks (init python:, python:)
-          if (/^(init\s+(-?\d+\s+)?)?python\s*.*:/.test(trimmed)) {
-            inPythonBlock = true;
-            pythonIndent = indent;
-            continue;
-          }
-          if (inPythonBlock) {
-            if (indent <= pythonIndent && trimmed !== '') {
-              inPythonBlock = false;
-            } else {
-              continue;
-            }
-          }
-
-          // Track labels
-          const labelMatch = trimmed.match(/^label\s+(\w+)\s*.*:/);
-          if (labelMatch) {
-            currentLabel = labelMatch[1];
-            continue;
-          }
-
-          // Skip lines starting with $
-          if (trimmed.startsWith('$')) continue;
-
-          // Match dialogue: speaker "text" or "text"
-          const dialogueMatch = trimmed.match(/^(\w+)\s+"((?:[^"\\]|\\.)*)"/);
-          if (dialogueMatch) {
-            const speaker = dialogueMatch[1];
-            if (NON_DIALOGUE_KEYWORDS.has(speaker)) continue;
-            dialogue.push({
-              file: relPath,
-              line: i + 1,
-              label: currentLabel,
-              speaker,
-              text: dialogueMatch[2],
-            });
-            continue;
-          }
-
-          // Narrator: "text"
-          const narratorMatch = trimmed.match(/^"((?:[^"\\]|\\.)*)"(\s|$)/);
-          if (narratorMatch && !trimmed.endsWith(':')) {
-            dialogue.push({
-              file: relPath,
-              line: i + 1,
-              label: currentLabel,
-              speaker: '',
-              text: narratorMatch[1],
-            });
-          }
-        }
+        const relPath = vscode.workspace.asRelativePath(file, false);
+        for (const d of findDialogue(content, used)) dialogue.push({ ...d, file: relPath });
       } catch { /* ignore */ }
     }
 
@@ -157,43 +82,24 @@ export class TranslationProvider {
   }
 
   /**
-   * Collect already-translated dialogue from a language's translation files.
-   * Returns a Set of "speaker\0text" keys.
+   * The identifiers that have a translate block in a language's files.
    */
-  private async collectTranslatedDialogue(language: string): Promise<Set<string>> {
-    const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
-    if (!workspaceFolder) return new Set();
-
-    const langDir = path.join(workspaceFolder.uri.fsPath, 'game', 'tl', language);
-    if (!fs.existsSync(langDir)) return new Set();
-
-    const translated = new Set<string>();
-    const rpyFiles = await vscode.workspace.findFiles(
-      new vscode.RelativePattern(langDir, '**/*.rpy'),
-    );
-
-    for (const file of rpyFiles) {
+  private async collectTranslatedIds(language: string): Promise<Set<string>> {
+    const ids = new Set<string>();
+    for (const file of await this.languageFiles(language)) {
       try {
-        const content = fs.readFileSync(file.fsPath, 'utf-8');
-        const lines = content.split(/\r?\n/);
-        for (const line of lines) {
-          const trimmed = line.trimStart();
-
-          // Match comment lines showing original: # speaker "text" or # "text"
-          const commentMatch = trimmed.match(/^#\s+(\w+)\s+"((?:[^"\\]|\\.)*)"/);
-          if (commentMatch) {
-            translated.add(`${commentMatch[1]}\0${commentMatch[2]}`);
-            continue;
-          }
-          const narratorComment = trimmed.match(/^#\s+"((?:[^"\\]|\\.)*)"/);
-          if (narratorComment) {
-            translated.add(`\0${narratorComment[1]}`);
-          }
-        }
+        for (const id of translatedIds(fs.readFileSync(file.fsPath, 'utf-8'), language)) ids.add(id);
       } catch { /* ignore */ }
     }
+    return ids;
+  }
 
-    return translated;
+  private async languageFiles(language: string): Promise<vscode.Uri[]> {
+    const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
+    if (!workspaceFolder) return [];
+    const langDir = path.join(workspaceFolder.uri.fsPath, 'game', 'tl', language);
+    if (!fs.existsSync(langDir)) return [];
+    return vscode.workspace.findFiles(new vscode.RelativePattern(langDir, '**/*.rpy'));
   }
 
   /**
@@ -213,20 +119,11 @@ export class TranslationProvider {
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name === 'None') continue;
 
-      const translated = await this.collectTranslatedDialogue(entry.name);
-      const coveredCount = sourceDialogue.filter(d =>
-        translated.has(`${d.speaker}\0${d.text}`),
-      ).length;
+      const translated = await this.collectTranslatedIds(entry.name);
+      const coveredCount = sourceDialogue.filter(d => d.id !== undefined && translated.has(d.id)).length;
 
       // Collect translation file paths
-      const langDir = path.join(tlDir, entry.name);
-      const tlFiles: string[] = [];
-      const rpyFiles = await vscode.workspace.findFiles(
-        new vscode.RelativePattern(langDir, '**/*.rpy'),
-      );
-      for (const f of rpyFiles) {
-        tlFiles.push(vscode.workspace.asRelativePath(f));
-      }
+      const tlFiles = (await this.languageFiles(entry.name)).map(f => vscode.workspace.asRelativePath(f));
       tlFiles.sort();
 
       languages.push({
@@ -242,98 +139,101 @@ export class TranslationProvider {
   }
 
   /**
-   * Generate translation stubs for missing dialogue.
+   * Generate translation stubs for missing dialogue. A stub starts with the
+   * original text, like the ones Ren'Py writes, so the game never shows an empty line.
    */
-  private async generateStubs(language: string): Promise<number> {
+  private async generateStubs(language: string): Promise<GenerationResult> {
+    const result: GenerationResult = { generated: 0, repaired: 0, skipped: 0 };
     const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
-    if (!workspaceFolder) return 0;
+    if (!workspaceFolder) return result;
 
-    const sourceDialogue = await this.collectSourceDialogue();
-    const translated = await this.collectTranslatedDialogue(language);
+    const translated = await this.collectTranslatedIds(language);
+    let missing = (await this.collectSourceDialogue()).filter(d => !(d.id !== undefined && translated.has(d.id)));
+    result.skipped = missing.filter(d => d.id === undefined).length;
+    missing = missing.filter(d => d.id !== undefined);
+    if (missing.length === 0) return result;
 
-    const missing = sourceDialogue.filter(d =>
-      !translated.has(`${d.speaker}\0${d.text}`),
-    );
+    // Texts of the files as they will be. Nothing is written until all is ready.
+    const texts = new Map<string, { before: string | null; after: string }>();
+    const load = (file: string) => {
+      let t = texts.get(file);
+      if (!t) {
+        const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
+        t = { before, after: before ?? '' };
+        texts.set(file, t);
+      }
+      return t;
+    };
 
-    if (missing.length === 0) return 0;
-
-    // Group by source file
-    const byFile = new Map<string, DialogueLine[]>();
+    // Up to 1.2.8 the stubs had identifiers the game does not know, so what was
+    // translated in them was never shown. Give those blocks the right one.
+    const oldBlocks = new Map<string, string>();
+    for (const file of await this.languageFiles(language)) {
+      for (const id of translatedIds(fs.readFileSync(file.fsPath, 'utf-8'), language)) oldBlocks.set(id, file.fsPath);
+    }
+    const left: DialogueLine[] = [];
     for (const d of missing) {
-      const group = byFile.get(d.file) || [];
-      group.push(d);
-      byFile.set(d.file, group);
+      const file = d.oldId ? oldBlocks.get(d.oldId) : undefined;
+      const t = file ? load(file) : undefined;
+      const header = new RegExp(`^([ \\t]*translate\\s+${language}\\s+)${d.oldId}(?=\\s*:)`, 'mu');
+      if (t && header.test(t.after)) {
+        t.after = t.after.replace(header, `$1${d.id}`);
+        result.repaired++;
+      } else {
+        left.push(d);
+      }
     }
 
     const langDir = path.join(workspaceFolder.uri.fsPath, 'game', 'tl', language);
-    if (!fs.existsSync(langDir)) {
-      fs.mkdirSync(langDir, { recursive: true });
+    for (const d of left) {
+      // tl/<language>/ mirrors the game folder, as in Ren'Py: two script.rpy do not meet.
+      const t = load(path.join(langDir, ...d.file.replace(/^game\//, '').split('/')));
+      if (t.after === '') t.after = `# TODO: ${language} translation for ${d.file}\n\n`;
+      else if (!t.after.endsWith('\n\n')) t.after += t.after.endsWith('\n') ? '\n' : '\n\n';
+      t.after += `# ${d.file}:${d.line + 1}\ntranslate ${language} ${d.id}:\n\n`
+        + d.code.map(c => `    # ${c}\n`).join('')
+        + d.code.map(c => `    ${c}\n`).join('') + '\n';
+      result.generated++;
     }
 
-    // Save snapshot for undo
-    const snapshot: GenerationSnapshot = { files: new Map() };
-    let totalGenerated = 0;
-
-    for (const [sourceFile, dialogues] of byFile) {
-      const baseName = path.basename(sourceFile, '.rpy');
-      const stubPath = path.join(langDir, `${baseName}.rpy`);
-
-      let appendText = '';
-      for (const d of dialogues) {
-        const hash = crypto.createHash('md5')
-          .update(`${d.speaker}\0${d.text}`)
-          .digest('hex')
-          .substring(0, 8);
-        const blockId = d.label ? `${d.label}_${hash}` : `_${hash}`;
-
-        appendText += `# ${sourceFile}:${d.line}\n`;
-        appendText += `translate ${language} ${blockId}:\n`;
-        if (d.speaker) {
-          appendText += `    # ${d.speaker} "${d.text}"\n`;
-          appendText += `    ${d.speaker} ""\n`;
-        } else {
-          appendText += `    # "${d.text}"\n`;
-          appendText += `    ""\n`;
-        }
-        appendText += '\n';
-        totalGenerated++;
-      }
-
-      if (fs.existsSync(stubPath)) {
-        const existing = fs.readFileSync(stubPath, 'utf-8');
-        snapshot.files.set(stubPath, existing);
-        const separator = existing.endsWith('\n') ? '\n' : '\n\n';
-        fs.writeFileSync(stubPath, existing + separator + appendText, 'utf-8');
-      } else {
-        snapshot.files.set(stubPath, null);
-        const header = `# TODO: ${language} translation for ${sourceFile}\n\n`;
-        fs.writeFileSync(stubPath, header + appendText, 'utf-8');
-      }
+    const dirty = vscode.workspace.textDocuments.filter(doc => doc.isDirty && texts.has(doc.uri.fsPath));
+    if (dirty.length > 0) {
+      throw new Error(localize(
+        `Save these files first: ${dirty.map(d => vscode.workspace.asRelativePath(d.uri)).join(', ')}`,
+        `先にこのファイルを保存してください: ${dirty.map(d => vscode.workspace.asRelativePath(d.uri)).join(', ')}`,
+      ));
     }
-
-    if (totalGenerated > 0) {
-      this._snapshots.set(language, snapshot);
+    for (const [file, t] of texts) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, t.after, 'utf-8');
     }
-
-    return totalGenerated;
+    this._snapshots.set(language, { files: texts });
+    return result;
   }
 
   /**
-   * Undo the last stub generation by restoring file snapshots.
+   * Undo the last stub generation. A file that was changed after it, by the
+   * translator, is left as it is. Returns the files that were left.
    */
-  private undoGenerate(language: string): void {
+  private undoGenerate(language: string): string[] {
     const snapshot = this._snapshots.get(language);
-    if (!snapshot) return;
+    if (!snapshot) return [];
+    const kept: string[] = [];
 
-    for (const [filePath, originalContent] of snapshot.files) {
-      if (originalContent === null) {
-        try { fs.unlinkSync(filePath); } catch { /* ignore */ }
+    for (const [file, { before, after }] of snapshot.files) {
+      const dirty = vscode.workspace.textDocuments.some(d => d.isDirty && d.uri.fsPath === file);
+      const now = fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
+      if (dirty || now !== after) {
+        if (now !== before) kept.push(vscode.workspace.asRelativePath(file));
+      } else if (before === null) {
+        fs.unlinkSync(file);
       } else {
-        fs.writeFileSync(filePath, originalContent, 'utf-8');
+        fs.writeFileSync(file, before, 'utf-8');
       }
     }
 
     this._snapshots.delete(language);
+    return kept;
   }
 
   private async handleMessage(msg: { command: string; language?: string; path?: string }): Promise<void> {
@@ -346,10 +246,17 @@ export class TranslationProvider {
       return;
     }
     if (msg.command === 'undoGenerate' && msg.language) {
-      this.undoGenerate(msg.language);
-      vscode.window.showInformationMessage(
-        vscode.l10n.t('Stub generation for {0} reverted.', msg.language),
-      );
+      const kept = this.undoGenerate(msg.language);
+      if (kept.length > 0) {
+        vscode.window.showWarningMessage(localize(
+          `These files were edited after the stubs were generated, so they were left as they are: ${kept.join(', ')}`,
+          `スタブの生成後に編集されているため、次のファイルはそのまま残しました: ${kept.join(', ')}`,
+        ));
+      } else {
+        vscode.window.showInformationMessage(
+          vscode.l10n.t('Stub generation for {0} reverted.', msg.language),
+        );
+      }
       await this.refresh();
       return;
     }
@@ -360,12 +267,31 @@ export class TranslationProvider {
           title: vscode.l10n.t('Generating translation stubs for {0}...', msg.language),
         },
         async () => {
-          const count = await this.generateStubs(msg.language!);
-          if (count > 0) {
+          let result: GenerationResult;
+          try {
+            result = await this.generateStubs(msg.language!);
+          } catch (e) {
+            vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
+            return;
+          }
+          if (result.generated > 0) {
             vscode.window.showInformationMessage(
-              vscode.l10n.t('{0} translation stubs generated for {1}.', count, msg.language!),
+              vscode.l10n.t('{0} translation stubs generated for {1}.', result.generated, msg.language!),
             );
-          } else {
+          }
+          if (result.repaired > 0) {
+            vscode.window.showInformationMessage(localize(
+              `${result.repaired} stubs from an older version of RenPy Code had identifiers Ren'Py does not use. They were corrected; your translations in them now appear in the game.`,
+              `古い版の RenPy Code が作ったスタブ ${result.repaired} 件の識別子が Ren'Py の物と違っていたため、直しました。書いてあった訳がゲームに出るようになります。`,
+            ));
+          }
+          if (result.skipped > 0) {
+            vscode.window.showWarningMessage(localize(
+              `${result.skipped} lines have arguments this dashboard cannot handle. Use "Generate Translations" in the Ren'Py launcher for them.`,
+              `引数付きなどの ${result.skipped} 行は、ここでは作れません。Ren'Py ランチャーの「翻訳を生成」を使ってください。`,
+            ));
+          }
+          if (result.generated + result.repaired + result.skipped === 0) {
             vscode.window.showInformationMessage(
               vscode.l10n.t('No missing translations found for {0}.', msg.language!),
             );

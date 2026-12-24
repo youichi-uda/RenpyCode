@@ -968,16 +968,27 @@ describe('CharacterWizard.insertCharacterStatement', () => {
     (vscode.window as any).showInformationMessage = vi.fn();
   });
 
-  it('inserts after existing character definitions', async () => {
+  it('inserts after the last definition, below one that runs over several lines', async () => {
+    const tmpDir = path.join(__dirname, '_tmp_insert_test3');
+    fs.mkdirSync(path.join(tmpDir, 'game'), { recursive: true });
+    const text = 'define x = Character("X")\nlabel start:\n    return\ndefine e = Character(\n    "Eileen",\n)\n# end\n';
+    fs.writeFileSync(path.join(tmpDir, 'game', 'script.rpy'), text, 'utf-8');
+    fs.writeFileSync(path.join(tmpDir, 'game', 'other.rpy'), '#\n'.repeat(50) + 'define s = Character("S")\n', 'utf-8');
+    mockWorkspaceFolder.uri = vscode.Uri.file(tmpDir);
+    (vscode.workspace as any).openTextDocument = vi.fn().mockResolvedValue({ lineCount: text.split('\n').length });
     const characters = new Map<string, { file: string; node: DefineNode }>();
-    characters.set('e', { file: 'game/script.rpy', node: makeDefineNode('e', 'Character("Eileen")', 5) });
-    characters.set('s', { file: 'game/script.rpy', node: makeDefineNode('s', 'Character("Sylvie")', 6) });
-
+    // The lines in the index are old on purpose.
+    characters.set('x', { file: 'game/script.rpy', node: makeDefineNode('x', 'Character("X")', 40) });
+    characters.set('e', { file: 'game/script.rpy', node: makeDefineNode('e', 'Character(', 1) });
+    characters.set('s', { file: 'game/other.rpy', node: makeDefineNode('s', 'Character("S")', 50) });
     wizard = new CharacterWizard(() => createIndex(characters));
 
     await getPrivate(wizard).insertCharacterStatement('define p = Character("ABYO")');
 
-    expect((vscode.workspace as any).applyEdit).toHaveBeenCalled();
+    const edit = (vscode.workspace as any).applyEdit.mock.calls[0][0];
+    expect(edit.entries()[0].range.start).toEqual({ line: 6, character: 0 });
+    expect(edit.entries()[0].uri.fsPath).toContain('script.rpy');
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   it('does nothing when no workspace folder', async () => {
@@ -999,6 +1010,7 @@ describe('CharacterWizard.insertCharacterStatement', () => {
     mockWorkspaceFolder.uri = vscode.Uri.file(tmpDir);
     (vscode.workspace as any).workspaceFolders = [mockWorkspaceFolder];
 
+    (vscode.workspace as any).openTextDocument = vi.fn().mockResolvedValue({ lineCount: 2 });
     wizard = new CharacterWizard(() => createIndex());
     await getPrivate(wizard).insertCharacterStatement('define p = Character("ABYO")');
 

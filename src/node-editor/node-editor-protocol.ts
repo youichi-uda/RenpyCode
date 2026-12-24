@@ -48,8 +48,9 @@ export type WebViewMessage =
   | { type: 'createMenu'; parentLabel: string; choices: string[] }
   | { type: 'connect'; from: string; to: string; edgeType: 'jump' | 'call' }
   | { type: 'disconnect'; from: string; to: string }
-  | { type: 'deleteNode'; nodeId: string }
-  | { type: 'editDialogue'; nodeId: string; lines: string[] }
+  | { type: 'deleteNodes'; nodeIds: string[] }
+  | { type: 'requestDialogue'; nodeId: string }
+  | { type: 'editDialogue'; nodeId: string; before: string[]; lines: string[] }
   | { type: 'renameLabel'; oldName: string; newName: string }
   | { type: 'moveNodes'; positions: { id: string; x: number; y: number }[] }
   | { type: 'requestAutoLayout' }
@@ -62,5 +63,6 @@ export type WebViewMessage =
 export type ExtensionMessage =
   | { type: 'fullGraph'; graph: EditorGraph }
   | { type: 'layoutResult'; positions: { id: string; x: number; y: number }[] }
+  | { type: 'dialogue'; nodeId: string; lines: string[] }
   | { type: 'error'; message: string }
   | { type: 'undoState'; canUndo: boolean; canRedo: boolean };

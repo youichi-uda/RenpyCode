@@ -128,4 +128,25 @@ describe('RenpyFormattingProvider', () => {
     const edits = provider.provideDocumentFormattingEdits(doc, defaultOptions, token);
     expect(edits.length).toBe(0);
   });
+
+  const format = (text: string) => applyEdits(text, provider.provideDocumentFormattingEdits(mockDocument(text), defaultOptions, token));
+
+  it('keeps += and |= and an = inside a key', () => {
+    expect(format('define config.tag_layer |= { "a" : "b" }\ndefine config.keymap["x"]+=["a"]\ndefine a.b["k=v"]=1\ndefine a.b["k=v"] = 1\ndefine -1 g = 2\n'))
+      .toBe('define config.tag_layer |= { "a" : "b" }\ndefine config.keymap["x"] += ["a"]\ndefine a.b["k=v"] = 1\ndefine a.b["k=v"] = 1\ndefine -1 g = 2\n');
+  });
+
+  it('leaves the text of strings that run over several lines alone', () => {
+    const s = 'init python:\n    H = """  \nname\tvalue  \n\tindented\n\n\n\n\nend"""\nlabel a:\n    e "one  \n    jump   two"\n';
+    expect(format(s)).toBe(s);
+  });
+
+  it('never gives two edits for the same lines, so VS Code accepts them', () => {
+    for (const s of ['label a:\n    return  \n\n\n\n\n\n\n', 'a = 1\n\n\n\n\nb = 1\n   \n\t\n\n', '\n\n\n\n']) {
+      const edits = provider.provideDocumentFormattingEdits(mockDocument(s), defaultOptions, token) as any[];
+      const spans = edits.map(e => [e.range.start.line * 1e4 + e.range.start.character, e.range.end.line * 1e4 + e.range.end.character]).sort((a, b) => a[0] - b[0]);
+      spans.forEach((x, k) => { if (k) expect(x[0]).toBeGreaterThanOrEqual(spans[k - 1][1]); });
+    }
+    expect(format('label a:\n    return\n\n\n\n\n')).toBe('label a:\n    return\n');
+  });
 });

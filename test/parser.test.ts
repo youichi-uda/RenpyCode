@@ -13,6 +13,13 @@ describe('Parser', () => {
     expect(label.line).toBe(0);
   });
 
+  it('points at the name, not at the same letter in the keyword', () => {
+    const r = parser.parse('define e = Character("E")\ntransform t:\n    pass\nstyle s:\n    size 1\nlabel a:\n    return\n');
+    expect(r.characters.get('e')!.nameRange.start.column).toBe(7);
+    for (const n of r.nodes as any[]) if (n.name?.length === 1) expect(n.raw[n.nameRange.start.column], n.raw).toBe(n.name);
+    for (const n of r.nodes as any[]) if (n.name?.length === 1) expect(n.raw[n.nameRange.start.column - 1], n.raw).toBe(' ');
+  });
+
   it('parses label with parameters', () => {
     const result = parser.parse('label greet(name, greeting="hello"):\n    "[greeting], [name]!"');
     const label = result.labels.get('greet')!;

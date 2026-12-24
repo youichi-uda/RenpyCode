@@ -7,6 +7,8 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { ProjectIndex, DefineNode } from '../parser/types';
+import { characterForm, findCharacter, FoundCharacter, parseCharacter, updateCharacter } from '../edit/character-edit';
+import { quoteText } from '../edit/rpy-text';
 import { localize } from '../language/i18n';
 
 interface CharacterInfo {
@@ -112,7 +114,7 @@ export function buildDefineStatement(params: CharacterDefineParams): string | nu
   if (!params.varName || !params.displayName) return null;
 
   const parts: string[] = [];
-  parts.push(`"${params.displayName}"`);
+  parts.push(quoteText(params.displayName));
 
   // Kind (must be before other params, unquoted)
   if (params.kind) parts.push(`kind=${params.kind}`);
@@ -229,66 +231,32 @@ export class CharacterWizard {
     const value = node.value;
     if (!value.match(/^Character\s*\(/)) return null;
 
-    // Extract display name
-    const nameMatch = value.match(/Character\s*\(\s*(?:_\s*\(\s*)?["']([^"']+)["']/);
-    const displayName = nameMatch ? nameMatch[1] : variable;
-
-    // Helper: extract string param
-    const str = (key: string) => {
-      const m = value.match(new RegExp(`(?<![\\w])${key}\\s*=\\s*["']([^"']+)["']`));
-      return m ? m[1] : undefined;
-    };
-    // Helper: extract unquoted param (identifiers, numbers, booleans)
-    const raw_ = (key: string) => {
-      const m = value.match(new RegExp(`(?<![\\w])${key}\\s*=\\s*([^,)]+)`));
-      return m ? m[1].trim() : undefined;
-    };
-    // Helper: extract param that could be string or identifier
-    const any_ = (key: string) => str(key) || raw_(key);
+    const found = this.readStatement(file, variable);
+    const statement = found?.statement ?? parseCharacter(`define ${variable} = ${value}`);
+    const form = statement ? characterForm(statement) : {};
 
     return {
+      ...form,
       variable,
-      displayName,
-      color: str('color'),
-      imageTag: str('image'),
-      voiceTag: str('voice_tag'),
-      // Who-styling
-      whoColor: str('who_color'),
-      whoFont: str('who_font'),
-      whoSize: raw_('who_size'),
-      whoOutlines: raw_('who_outlines'),
-      whoBold: raw_('who_bold'),
-      whoItalic: raw_('who_italic'),
-      // What-styling
-      whatColor: str('what_color'),
-      whatFont: str('what_font'),
-      whatSize: raw_('what_size'),
-      whatOutlines: raw_('what_outlines'),
-      whatTextAlign: raw_('what_text_align'),
-      whatPrefix: str('what_prefix'),
-      whatSuffix: str('what_suffix'),
-      // Window-styling
-      windowBackground: str('window_background'),
-      windowLeftPadding: raw_('window_left_padding'),
-      windowTopPadding: raw_('window_top_padding'),
-      windowMargin: raw_('window_margin'),
-      windowYminimum: raw_('window_yminimum'),
-      // Advanced
-      kind: raw_('kind'),
-      dynamic: raw_('dynamic'),
-      retain: raw_('retain'),
-      ctc: (() => {
-        const m = value.match(/(?<!\w)ctc\s*=\s*(?:["']([^"']+)["']|(\w+))/);
-        return m ? (m[1] || m[2]) : undefined;
-      })(),
-      ctcPosition: str('ctc_position'),
-      callback: raw_('callback'),
-      multiple: raw_('multiple'),
+      displayName: form.displayName ?? variable,
       file,
-      line: node.line,
-      raw: node.raw,
+      line: found?.line ?? node.line,
+      raw: found?.statement.text ?? node.raw,
       expressions: [],
     };
+  }
+
+  /** The definition as it is in the file now, also when it runs over several lines. */
+  private readStatement(file: string, variable: string): FoundCharacter | undefined {
+    const ws = vscode.workspace.workspaceFolders?.[0];
+    if (!ws) return undefined;
+    const fsPath = vscode.Uri.joinPath(ws.uri, file).fsPath;
+    try {
+      const text = vscode.workspace.textDocuments.find(d => d.uri.fsPath === fsPath)?.getText() ?? fs.readFileSync(fsPath, 'utf-8');
+      return findCharacter(text.split(/\r?\n/), variable);
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -1011,7 +979,7 @@ export class CharacterWizard {
 
     function submitCharacter() {
       if (editMode) {
-        vscode.postMessage({ command: 'updateCharacter', params: collectFormParams(), file: editMode.file, line: editMode.line });
+        vscode.postMessage({ command: 'updateCharacter', params: collectFormParams(), file: editMode.file, oldVariable: editMode.variable });
       } else {
         createCharacter();
       }
@@ -1063,7 +1031,7 @@ export class CharacterWizard {
     }
 
     function previewDefinition() {
-      vscode.postMessage({ command: 'previewStatement', params: collectFormParams() });
+      vscode.postMessage({ command: 'previewStatement', params: collectFormParams(), file: editMode?.file, oldVariable: editMode?.variable });
     }
 
     function createCharacter() {
@@ -1158,7 +1126,8 @@ export class CharacterWizard {
       }
 
       case 'previewStatement': {
-        const stmt = buildDefineStatement(msg.params);
+        const found = msg.oldVariable && msg.params.varName && msg.params.displayName ? this.readStatement(msg.file, msg.oldVariable) : undefined;
+        const stmt = found ? updateCharacter(found.statement, msg.params) : buildDefineStatement(msg.params);
         const text = stmt || localize('Please fill in Variable Name and Display Name.', '変数名と表示名を入力してください。');
         this._panel?.webview.postMessage({ command: 'previewResult', text });
         break;
@@ -1195,11 +1164,23 @@ export class CharacterWizard {
         const fileUri = vscode.Uri.joinPath(workspaceFolder.uri, msg.file);
         const doc = await vscode.workspace.openTextDocument(fileUri);
         const edit = new vscode.WorkspaceEdit();
-        const line = msg.line as number;
-        const lineRange = doc.lineAt(line).range;
-        edit.replace(doc.uri, lineRange, statement);
-        await vscode.workspace.applyEdit(edit);
-        await doc.save();
+        // Look the statement up in the text as it is now: the line the form was
+        // opened with may be old, and the statement may run over several lines.
+        const found = findCharacter(doc.getText().split(/\r?\n/), msg.oldVariable ?? msg.params.varName);
+        if (!found) {
+          vscode.window.showErrorMessage(localize(
+            'The definition was not found in its file, or it is not a plain Character(...). Nothing was changed.',
+            '定義がファイルに見つからないか、Character(...) の形ではありません。何も変更していません。',
+          ));
+          return;
+        }
+        const eol = doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+        const range = new vscode.Range(doc.lineAt(found.line).range.start, doc.lineAt(found.end - 1).range.end);
+        edit.replace(doc.uri, range, updateCharacter(found.statement, msg.params).replace(/\n/g, eol));
+        if (!(await vscode.workspace.applyEdit(edit)) || !(await doc.save())) {
+          vscode.window.showErrorMessage(localize('The definition could not be saved.', '定義を保存できませんでした。'));
+          return;
+        }
         vscode.window.showInformationMessage(
           localize('Character definition updated.', 'キャラクター定義を更新しました。'),
         );
@@ -1224,10 +1205,13 @@ export class CharacterWizard {
     let targetFile: string | undefined;
     let insertLine = 0;
 
-    // Strategy 1: Insert after existing character definitions
-    for (const [, entry] of index.characters) {
+    // Strategy 1: Insert after the last character definition of a file
+    for (const [variable, entry] of index.characters) {
+      if (targetFile && entry.file !== targetFile) continue;
+      const found = this.readStatement(entry.file, variable);
+      if (!found) continue;
       targetFile = entry.file;
-      insertLine = Math.max(insertLine, entry.node.line + 1);
+      insertLine = Math.max(insertLine, found.end);
     }
 
     // Strategy 2: Look for a definitions file
@@ -1261,9 +1245,15 @@ export class CharacterWizard {
     const editor = await vscode.window.showTextDocument(doc);
 
     const edit = new vscode.WorkspaceEdit();
-    const position = new vscode.Position(insertLine, 0);
-    edit.insert(fileUri, position, statement + '\n');
-    await vscode.workspace.applyEdit(edit);
+    if (insertLine < doc.lineCount) {
+      edit.insert(fileUri, new vscode.Position(insertLine, 0), statement + '\n');
+    } else {
+      edit.insert(fileUri, doc.lineAt(doc.lineCount - 1).range.end, '\n' + statement + '\n');
+    }
+    if (!(await vscode.workspace.applyEdit(edit))) {
+      vscode.window.showErrorMessage(localize('The character could not be added.', 'キャラクターを追加できませんでした。'));
+      return;
+    }
 
     // Move cursor to the inserted line
     editor.selection = new vscode.Selection(

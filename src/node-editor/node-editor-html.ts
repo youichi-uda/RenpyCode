@@ -676,12 +676,8 @@ canvas.addEventListener('contextmenu', (e) => {
   }
   addCtxItem('Add Menu...', () => vscodeApi.postMessage({ type: 'createMenu', parentLabel: nodeId, choices: ['Choice 1', 'Choice 2'] }));
   addCtxSep();
-  addCtxItem('Edit Dialogue...', () => showEditDialog(node));
-  addCtxItem('Delete "' + node.label + '"', () => {
-    if (confirm('Delete label "' + node.label + '"?')) {
-      vscodeApi.postMessage({ type: 'deleteNode', nodeId });
-    }
-  });
+  addCtxItem('Edit Dialogue...', () => vscodeApi.postMessage({ type: 'requestDialogue', nodeId }));
+  addCtxItem('Delete "' + node.label + '"', () => vscodeApi.postMessage({ type: 'deleteNodes', nodeIds: [nodeId] }));
 
   document.body.appendChild(ctxMenu);
 });
@@ -705,15 +701,15 @@ document.addEventListener('mousedown', (e) => {
 
 // ── Keyboard ──
 document.addEventListener('keydown', (e) => {
+  // In a dialog the keys belong to its text box.
+  if (document.querySelector('.modal-overlay')) return;
   if (e.key === 'Delete' || e.key === 'Backspace') {
     if (selection.size > 0 && !document.querySelector('.modal-overlay')) {
-      for (const id of selection) {
-        vscodeApi.postMessage({ type: 'deleteNode', nodeId: id });
-      }
+      vscodeApi.postMessage({ type: 'deleteNodes', nodeIds: Array.from(selection) });
     }
   }
-  if (e.ctrlKey && e.key === 'z') { e.preventDefault(); vscodeApi.postMessage({ type: 'undo' }); }
-  if (e.ctrlKey && e.key === 'y') { e.preventDefault(); vscodeApi.postMessage({ type: 'redo' }); }
+  if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); vscodeApi.postMessage({ type: 'undo' }); }
+  if ((e.ctrlKey || e.metaKey) && e.key === 'y') { e.preventDefault(); vscodeApi.postMessage({ type: 'redo' }); }
 });
 
 // ── Dialogs ──
@@ -729,20 +725,20 @@ function showModal(title, contentHtml, onSubmit) {
   overlay.querySelector('#modalCancel').onclick = () => overlay.remove();
   overlay.querySelector('#modalOk').onclick = () => { onSubmit(overlay); overlay.remove(); };
   overlay.querySelector('input, textarea')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); onSubmit(overlay); overlay.remove(); }
+    // In a text box with several lines, Enter makes a new line and Ctrl+Enter is OK.
+    if (e.key === 'Enter' && (input.tagName === 'TEXTAREA' ? e.ctrlKey || e.metaKey : !e.shiftKey)) { e.preventDefault(); onSubmit(overlay); overlay.remove(); }
     if (e.key === 'Escape') overlay.remove();
   });
 }
 
-function showEditDialog(node) {
-  const lines = (node.dialoguePreview || []).join('\\n');
-  showModal('Edit Dialogue — ' + node.label,
-    '<textarea id="dlgText">' + lines + '</textarea>',
+function showEditDialog(nodeId, before) {
+  showModal('Edit Dialogue — ' + nodeId,
+    '<textarea id="dlgText"></textarea>',
     (overlay) => {
-      const text = overlay.querySelector('#dlgText').value;
-      const newLines = text.split('\\n').filter(l => l.trim());
-      vscodeApi.postMessage({ type: 'editDialogue', nodeId: node.id, lines: newLines });
+      const lines = overlay.querySelector('#dlgText').value.split('\\n').filter(l => l.trim());
+      vscodeApi.postMessage({ type: 'editDialogue', nodeId, before, lines });
     });
+  document.getElementById('dlgText').value = before.join('\\n');
 }
 
 function showConnectDialog(fromId, edgeType) {
@@ -874,6 +870,8 @@ window.addEventListener('message', (e) => {
     }
     renderAll();
     fitToView();
+  } else if (msg.type === 'dialogue') {
+    showEditDialog(msg.nodeId, msg.lines);
   } else if (msg.type === 'error') {
     alert(msg.message);
   }

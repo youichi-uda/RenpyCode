@@ -4,6 +4,7 @@
  */
 
 import * as vscode from 'vscode';
+import { continuationLines } from '../edit/rpy-text';
 
 export class RenpyFormattingProvider implements vscode.DocumentFormattingEditProvider {
   provideDocumentFormattingEdits(
@@ -15,7 +16,23 @@ export class RenpyFormattingProvider implements vscode.DocumentFormattingEditPro
     const indent = options.insertSpaces ? ' '.repeat(options.tabSize) : '\t';
     let consecutiveBlanks = 0;
 
-    for (let i = 0; i < document.lineCount; i++) {
+    // The blank lines at the end of the file are handled on their own below:
+    // two edits for one line would make VS Code drop the whole result.
+    let lastNonBlank = document.lineCount - 1;
+    while (lastNonBlank > 0 && document.lineAt(lastNonBlank).isEmptyOrWhitespace) {
+      lastNonBlank--;
+    }
+
+    const lines: string[] = [];
+    for (let i = 0; i < document.lineCount; i++) lines.push(document.lineAt(i).text);
+    const continued = continuationLines(lines);
+
+    for (let i = 0; i <= lastNonBlank; i++) {
+      // Inside a string that runs over several lines, spaces are the user's text.
+      if (continued[i]) {
+        consecutiveBlanks = 0;
+        continue;
+      }
       const line = document.lineAt(i);
       const text = line.text;
 
@@ -54,12 +71,11 @@ export class RenpyFormattingProvider implements vscode.DocumentFormattingEditPro
       }
 
       // 2. Remove trailing whitespace
-      newText = newText.replace(/\s+$/, '');
+      if (!continued[i + 1]) newText = newText.replace(/\s+$/, '');
 
       // 3. Normalize spacing around = in define/default
-      if (/^\s*(define|default)\s+/.test(newText)) {
-        newText = newText.replace(/\s*=\s*/, ' = ');
-      }
+      // (also += and |=, and never an = inside a key such as a["k=v"])
+      newText = newText.replace(/^(\s*(?:define|default)\s+(?:-?\d+\s+)?[\w.]+(?:\[[^\]]*\])?)\s*([+|]?=)(?!=)[^\S\n]*(?=\S)/, '$1 $2 ');
 
       // 4. Remove space before colon at end of block headers
       if (/^\s*(label|screen|init|python|menu|if|elif|else|for|while|transform|style|image|testcase|translate)\b/.test(newText)) {
@@ -75,13 +91,9 @@ export class RenpyFormattingProvider implements vscode.DocumentFormattingEditPro
     }
 
     // Remove trailing blank lines at end of file (keep one)
-    let lastNonBlank = document.lineCount - 1;
-    while (lastNonBlank > 0 && document.lineAt(lastNonBlank).isEmptyOrWhitespace) {
-      lastNonBlank--;
-    }
     if (lastNonBlank < document.lineCount - 2) {
       edits.push(vscode.TextEdit.delete(
-        new vscode.Range(lastNonBlank + 2, 0, document.lineCount, 0),
+        new vscode.Range(lastNonBlank + 1, 0, document.lineCount - 1, 0),
       ));
     }
 
