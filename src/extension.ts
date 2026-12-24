@@ -75,7 +75,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const indexer = new ProjectIndexer();
   const getIndex = () => indexer.getIndex();
 
-  const runner = new RenpyRunner();
+  const runner = new RenpyRunner(context.extensionPath);
   const bridge = new BridgeManager();
   runner.setBridge(bridge);
 
@@ -426,7 +426,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.debug.registerDebugAdapterDescriptorFactory('renpy', {
       createDebugAdapterDescriptor(): vscode.ProviderResult<vscode.DebugAdapterDescriptor> {
-        return new vscode.DebugAdapterInlineImplementation(new RenpyDebugSession());
+        return new vscode.DebugAdapterInlineImplementation(new RenpyDebugSession(context.extensionPath));
       },
     }),
   );

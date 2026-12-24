@@ -19,3 +19,4 @@ await esbuild.build({
 mkdirSync('bridge', { recursive: true });
 cpSync('src/bridge/bridge-script.rpy', 'bridge/bridge-script.rpy');
 cpSync('src/bridge/save-reader.py', 'bridge/save-reader.py');
+cpSync('src/bridge/renpy-code.edit.py', 'bridge/renpy-code.edit.py');

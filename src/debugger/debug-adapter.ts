@@ -25,6 +25,7 @@ import { DebugProtocol } from '@vscode/debugprotocol';
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawn, ChildProcess } from 'child_process';
+import { gameEnv } from '../runner/editor-env';
 
 interface DebugCommand {
   action: string;
@@ -64,7 +65,7 @@ export class RenpyDebugSession extends DebugSession {
   private _variables: Record<string, unknown> = {};
   private _stack: { file: string; line: number; name: string }[] = [];
 
-  constructor() {
+  constructor(private readonly extensionPath: string) {
     super();
     this.setDebuggerColumnsStartAt1(true);
     this.setDebuggerLinesStartAt1(true);
@@ -578,6 +579,7 @@ init -998 python:
     const args = [this._gameRoot];
 
     const options: Parameters<typeof spawn>[2] = {
+      env: gameEnv(this.extensionPath),
       cwd: this._sdkPath,
       stdio: ['ignore', 'pipe', 'pipe'],
     };

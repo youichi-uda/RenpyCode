@@ -8,11 +8,14 @@ import { spawn, ChildProcess } from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs';
 import { localize } from '../language/i18n';
+import { gameEnv } from './editor-env';
 
 export class RenpyRunner {
   private gameProcess: ChildProcess | null = null;
   private _bridge?: import('../bridge/bridge-manager').BridgeManager;
   private _gameExitCallbacks: (() => void)[] = [];
+
+  constructor(private readonly extensionPath: string) {}
 
   setBridge(bridge: import('../bridge/bridge-manager').BridgeManager): void {
     this._bridge = bridge;
@@ -207,10 +210,8 @@ export class RenpyRunner {
    * @param captureOutput - If true, pipe stdout/stderr for reading. If false, launch as detached GUI process.
    */
   private spawnRenpy(exe: string, args: string[], sdkPath: string, captureOutput = false): ChildProcess {
-    const env = { ...process.env };
-
     const options: Parameters<typeof spawn>[2] = {
-      env,
+      env: gameEnv(this.extensionPath),
       cwd: sdkPath,
       stdio: captureOutput ? ['ignore', 'pipe', 'pipe'] : 'ignore',
       detached: !captureOutput,
