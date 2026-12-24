@@ -93,7 +93,7 @@ export class AssetProvider {
    */
   async findUnused(): Promise<AssetInfo[]> {
     const assets = await this.scanAssets();
-    return assets.filter(a => !a.used);
+    return assets.filter(a => !a.used && !a.system);
   }
 
   private async scanAssets(): Promise<AssetInfo[]> {
@@ -137,7 +137,7 @@ export class AssetProvider {
       );
 
       for (const file of files) {
-        const relPath = vscode.workspace.asRelativePath(file);
+        const relPath = vscode.workspace.asRelativePath(file).replace(/\\/g, '/');
         const basename = path.basename(file.fsPath);
         const nameNoExt = path.parse(basename).name;
         const ext = path.extname(basename).toLowerCase();
@@ -154,11 +154,11 @@ export class AssetProvider {
 
         const used = referenced.has(basename) ||
                      referenced.has(nameNoExt) ||
-                     referenced.has(relPath.replace(/^game[/\\]/, ''));
+                     referenced.has(relPath.replace(/^game\//, ''));
 
         // Detect system assets (gui framework files and presplash)
-        const gamePath = relPath.replace(/^game[/\\]/, '');
-        const system = /^gui[/\\]/i.test(gamePath) || /^presplash/i.test(basename);
+        const gamePath = relPath.replace(/^game\//, '');
+        const system = /^gui\//i.test(gamePath) || /^presplash/i.test(basename);
 
         assets.push({ path: relPath, name: basename, type, sizeKb, used, system });
       }

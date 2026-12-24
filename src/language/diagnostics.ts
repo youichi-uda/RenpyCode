@@ -8,6 +8,24 @@ import { ProjectIndex, RenpyNode, CommandNode, DialogueNode, NodeType, LABEL_REF
 import { Parser } from '../parser/parser';
 import { localize } from './i18n';
 
+/**
+ * Check if an asset file path exists in the indexed set,
+ * handling path separator differences (Windows backslash vs forward slash),
+ * case-insensitive matching, and game/ prefix variations.
+ */
+function hasAssetFile(filePath: string, assetFiles: Set<string>): boolean {
+  const normalized = filePath.replace(/\\/g, '/').toLowerCase();
+  for (const asset of assetFiles) {
+    const normalizedAsset = asset.replace(/\\/g, '/').toLowerCase();
+    if (normalizedAsset === normalized) return true;
+    // Try stripping game/ prefix from the indexed asset
+    if (normalizedAsset.startsWith('game/') && normalizedAsset.slice(5) === normalized) return true;
+    // Try adding game/ prefix to the script path
+    if (normalizedAsset === 'game/' + normalized) return true;
+  }
+  return false;
+}
+
 export interface DiagnosticsConfig {
   enable: boolean;
   undefinedLabel: boolean;
@@ -177,7 +195,13 @@ export class RenpyDiagnosticsProvider {
         const cmd = node.command;
         if ((cmd === 'scene' || cmd === 'show') && node.target) {
           const imageTag = node.target.split(/\s+/)[0];
-          if (imageTag && !index.images.has(imageTag)) {
+          // Check both the full image name and the tag (first word).
+          // Ren'Py indexes images by full name (e.g., "eileen happy"),
+          // so we need to check if any indexed image shares the same tag.
+          const hasImage = index.images.has(node.target)
+            || index.images.has(imageTag)
+            || Array.from(index.images.keys()).some(k => k.split(/\s+/)[0] === imageTag);
+          if (imageTag && !hasImage) {
             const range = node.targetRange
               ? new vscode.Range(
                   node.targetRange.start.line, node.targetRange.start.column,
@@ -199,7 +223,7 @@ export class RenpyDiagnosticsProvider {
           const match = node.raw.match(/"([^"]+)"|'([^']+)'/);
           if (match) {
             const filePath = match[1] || match[2];
-            if (filePath && !index.assetFiles.has(filePath)) {
+            if (filePath && !hasAssetFile(filePath, index.assetFiles)) {
               const range = new vscode.Range(node.line, 0, node.line, node.raw.length);
               diagnostics.push(new vscode.Diagnostic(
                 range,

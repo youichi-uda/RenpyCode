@@ -243,9 +243,49 @@ describe('RenpyDiagnosticsProvider', () => {
     expect(imgDiag).toBeUndefined();
   });
 
+  // No warning when image is indexed by full multi-word name (e.g., "eileen happy")
+  it('does not warn for show when image is defined with full name', () => {
+    index.images.set('eileen happy', [{ file: 'images.rpy', node: {} as any }]);
+    const diags = getDiagnostics('label start:\n    show eileen happy');
+    const imgDiag = diags.find(d => d.message.includes('is not defined'));
+    expect(imgDiag).toBeUndefined();
+  });
+
+  // No warning when a different attribute of same tag is defined
+  it('does not warn for show when another attribute of same tag is defined', () => {
+    index.images.set('eileen sad', [{ file: 'images.rpy', node: {} as any }]);
+    const diags = getDiagnostics('label start:\n    show eileen happy');
+    const imgDiag = diags.find(d => d.message.includes('is not defined'));
+    expect(imgDiag).toBeUndefined();
+  });
+
   // Additional: no warning when audio file exists in asset set
   it('does not warn for play with existing audio file', () => {
     index.assetFiles.add('audio/music.ogg');
+    const diags = getDiagnostics('label start:\n    play music "audio/music.ogg"');
+    const resDiag = diags.find(d => d.message.includes('not found'));
+    expect(resDiag).toBeUndefined();
+  });
+
+  // No warning when asset is indexed with game/ prefix
+  it('does not warn for play when asset has game/ prefix', () => {
+    index.assetFiles.add('game/audio/music.ogg');
+    const diags = getDiagnostics('label start:\n    play music "audio/music.ogg"');
+    const resDiag = diags.find(d => d.message.includes('not found'));
+    expect(resDiag).toBeUndefined();
+  });
+
+  // No warning when asset is indexed with backslash path separators (Windows)
+  it('does not warn for play when asset has backslash separators', () => {
+    index.assetFiles.add('game\\audio\\music.ogg');
+    const diags = getDiagnostics('label start:\n    play music "audio/music.ogg"');
+    const resDiag = diags.find(d => d.message.includes('not found'));
+    expect(resDiag).toBeUndefined();
+  });
+
+  // No warning with case-insensitive asset matching
+  it('does not warn for play with different casing', () => {
+    index.assetFiles.add('Audio/Music.OGG');
     const diags = getDiagnostics('label start:\n    play music "audio/music.ogg"');
     const resDiag = diags.find(d => d.message.includes('not found'));
     expect(resDiag).toBeUndefined();

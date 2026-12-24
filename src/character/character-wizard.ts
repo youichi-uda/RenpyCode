@@ -453,6 +453,13 @@ export class CharacterWizard {
   .detail-props dt { color: var(--vscode-descriptionForeground); }
   .detail-props dd { font-family: monospace; }
 
+  .detail-adv-toggle { font-size: 12px; cursor: pointer; padding: 6px 0; color: var(--vscode-textLink-foreground); user-select: none; margin-bottom: 4px; }
+  .detail-adv-toggle:hover { text-decoration: underline; }
+  .detail-adv-toggle .adv-arrow { display: inline-block; transition: transform 0.15s; font-size: 10px; }
+  .detail-adv-toggle .adv-arrow.open { transform: rotate(90deg); }
+  .detail-adv-section { display: none; margin-top: 0; }
+  .detail-adv-section.open { display: grid; }
+
   .detail-actions { display: flex; gap: 8px; margin-bottom: 16px; }
   .detail-actions button { padding: 4px 10px; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: none; border-radius: 3px; cursor: pointer; font-size: 11px; }
   .detail-actions button:hover { background: var(--vscode-button-secondaryHoverBackground); }
@@ -708,6 +715,10 @@ export class CharacterWizard {
       <button class="detail-close" onclick="closeDetail()">✕</button>
     </div>
     <dl class="detail-props" id="detailProps"></dl>
+    <div class="detail-adv-toggle" onclick="toggleDetailAdvanced()">
+      <span class="adv-arrow" id="detailAdvArrow">▶</span> ${localize('Advanced / Styles', 'アドバンスド / スタイル')}
+    </div>
+    <dl class="detail-props detail-adv-section" id="detailAdvProps"></dl>
     <div class="detail-actions">
       <button onclick="editCharacter()">${localize('Edit Character', 'キャラクター編集')}</button>
       <button onclick="goToDefinition()">${localize('Go to Definition', '定義に移動')}</button>
@@ -778,9 +789,13 @@ export class CharacterWizard {
       document.getElementById('detailTitle').textContent = char.displayName + ' (' + char.variable + ')';
 
       const props = document.getElementById('detailProps');
+      const advProps = document.getElementById('detailAdvProps');
       let propsHtml = '';
+      let advHtml = '';
       const prop = (label, value) => { if (value) propsHtml += '<dt>' + label + '</dt><dd>' + value + '</dd>'; };
       const colorProp = (label, value) => { if (value) propsHtml += '<dt>' + label + '</dt><dd><span class="color-swatch" style="background:' + value + '"></span> ' + value + '</dd>'; };
+      const advProp = (label, value) => { if (value) advHtml += '<dt>' + label + '</dt><dd>' + value + '</dd>'; };
+      const advColorProp = (label, value) => { if (value) advHtml += '<dt>' + label + '</dt><dd><span class="color-swatch" style="background:' + value + '"></span> ' + value + '</dd>'; };
 
       prop('${localize('Variable', '変数')}', char.variable);
       prop('${localize('Display Name', '表示名')}', char.displayName);
@@ -788,36 +803,48 @@ export class CharacterWizard {
       prop('${localize('Image Tag', '画像タグ')}', char.imageTag);
       prop('voice_tag', char.voiceTag);
       prop('kind', char.kind);
-      // Who
-      prop('who_font', char.whoFont);
-      prop('who_size', char.whoSize);
-      colorProp('who_color', char.whoColor);
-      prop('who_outlines', char.whoOutlines);
-      prop('who_bold', char.whoBold);
-      prop('who_italic', char.whoItalic);
-      // What
-      prop('what_font', char.whatFont);
-      prop('what_size', char.whatSize);
-      colorProp('what_color', char.whatColor);
-      prop('what_outlines', char.whatOutlines);
-      prop('what_text_align', char.whatTextAlign);
-      prop('what_prefix', char.whatPrefix);
-      prop('what_suffix', char.whatSuffix);
-      // Window
-      prop('window_background', char.windowBackground);
-      prop('window_left_padding', char.windowLeftPadding);
-      prop('window_top_padding', char.windowTopPadding);
-      prop('window_margin', char.windowMargin);
-      prop('window_yminimum', char.windowYminimum);
-      // Advanced
-      prop('dynamic', char.dynamic);
-      prop('retain', char.retain);
-      prop('multiple', char.multiple);
-      prop('ctc', char.ctc);
-      prop('ctc_position', char.ctcPosition);
-      prop('callback', char.callback);
       propsHtml += '<dt>${localize('File', 'ファイル')}</dt><dd>' + char.file + ':' + (char.line + 1) + '</dd>';
       props.innerHTML = propsHtml;
+
+      // Advanced / Styles
+      // Who
+      advProp('who_font', char.whoFont);
+      advProp('who_size', char.whoSize);
+      advColorProp('who_color', char.whoColor);
+      advProp('who_outlines', char.whoOutlines);
+      advProp('who_bold', char.whoBold);
+      advProp('who_italic', char.whoItalic);
+      // What
+      advProp('what_font', char.whatFont);
+      advProp('what_size', char.whatSize);
+      advColorProp('what_color', char.whatColor);
+      advProp('what_outlines', char.whatOutlines);
+      advProp('what_text_align', char.whatTextAlign);
+      advProp('what_prefix', char.whatPrefix);
+      advProp('what_suffix', char.whatSuffix);
+      // Window
+      advProp('window_background', char.windowBackground);
+      advProp('window_left_padding', char.windowLeftPadding);
+      advProp('window_top_padding', char.windowTopPadding);
+      advProp('window_margin', char.windowMargin);
+      advProp('window_yminimum', char.windowYminimum);
+      // Advanced
+      advProp('dynamic', char.dynamic);
+      advProp('retain', char.retain);
+      advProp('multiple', char.multiple);
+      advProp('ctc', char.ctc);
+      advProp('ctc_position', char.ctcPosition);
+      advProp('callback', char.callback);
+      advProps.innerHTML = advHtml;
+
+      // Show/hide the advanced toggle based on whether there are any advanced props
+      const advToggle = document.getElementById('detailAdvArrow').parentElement;
+      if (advHtml) {
+        advToggle.style.display = '';
+      } else {
+        advToggle.style.display = 'none';
+        advProps.classList.remove('open');
+      }
 
       // Expressions
       const title = document.getElementById('expressionsTitle');
@@ -840,6 +867,13 @@ export class CharacterWizard {
             + '</div>';
         }).join('') + '</div>';
       }
+    }
+
+    let detailAdvOpen = false;
+    function toggleDetailAdvanced() {
+      detailAdvOpen = !detailAdvOpen;
+      document.getElementById('detailAdvProps').classList.toggle('open', detailAdvOpen);
+      document.getElementById('detailAdvArrow').classList.toggle('open', detailAdvOpen);
     }
 
     function closeDetail() {
@@ -1042,6 +1076,12 @@ export class CharacterWizard {
         const preview = document.getElementById('previewCode');
         preview.textContent = msg.text;
         preview.style.display = 'block';
+      } else if (msg.command === 'closeForm') {
+        const form = document.getElementById('createForm');
+        if (form && form.classList.contains('visible')) {
+          form.classList.remove('visible');
+          resetForm();
+        }
       }
     });
   </script>
@@ -1163,6 +1203,7 @@ export class CharacterWizard {
         vscode.window.showInformationMessage(
           localize('Character definition updated.', 'キャラクター定義を更新しました。'),
         );
+        this._panel?.webview.postMessage({ command: 'closeForm' });
         setTimeout(() => this.refresh(), 500);
         break;
       }
