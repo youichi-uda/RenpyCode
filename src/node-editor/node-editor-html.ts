@@ -615,8 +615,7 @@ canvas.addEventListener('dblclick', (e) => {
   const nodeGroup = e.target.closest('.node-group');
   if (nodeGroup) {
     const nodeId = nodeGroup.dataset.nodeId;
-    const node = nodes.get(nodeId);
-    if (node) showEditDialog(node);
+    if (nodes.has(nodeId)) vscodeApi.postMessage({ type: 'requestDialogue', nodeId });
   }
 });
 
