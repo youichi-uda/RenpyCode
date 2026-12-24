@@ -88,7 +88,9 @@ describe.each(launches)('Shift+E in a game started by %s', (_name, launch) => {
 
   it('is given the command line of the editor the extension runs in', async () => {
     await launch();
-    const command = JSON.parse(spawnedEnv().RENPY_CODE_EDITOR_COMMAND ?? '[]');
+    const json = spawnedEnv().RENPY_CODE_EDITOR_COMMAND ?? '[]';
+    expect(json).toMatch(/^[ -~]*$/); // Python 2.7 cannot decode anything else
+    const command = JSON.parse(json);
     expect(command).toEqual(process.platform === 'darwin'
       ? [path.join(appRoot, 'bin', 'some-editor')]
       : [process.execPath, path.join(appRoot, 'out', 'cli.js')]);

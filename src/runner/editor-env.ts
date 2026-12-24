@@ -52,7 +52,11 @@ export function gameEnv(extensionPath: string): NodeJS.ProcessEnv {
 
   if (definition && command) {
     env.RENPY_EDIT_PY = definition;
-    env.RENPY_CODE_EDITOR_COMMAND = JSON.stringify(command);
+    // ASCII only: Python 2.7 (Ren'Py 7) reads the variable in the ANSI code page.
+    env.RENPY_CODE_EDITOR_COMMAND = JSON.stringify(command).replace(
+      /[\u0080-\uffff]/g,
+      c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'),
+    );
   }
   return env;
 }
