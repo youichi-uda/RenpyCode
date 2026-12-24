@@ -256,9 +256,8 @@ export class NodeEditorProvider {
 
       case 'deleteNodes': {
         if (msg.nodeIds.length === 0 || !(await this.confirmDelete(msg.nodeIds))) return;
-        if (await this.edit(() => this._codegen.deleteNodes(msg.nodeIds))) {
-          for (const id of msg.nodeIds) this._positions.delete(id);
-        }
+        // The places stay known: Ctrl+Z puts the labels back where they were.
+        await this.edit(() => this._codegen.deleteNodes(msg.nodeIds));
         break;
       }
 
@@ -316,14 +315,12 @@ export class NodeEditorProvider {
   }
 
   /** Run one operation, redraw, and tell the user when it could not be done. */
-  private async edit(operation: () => Promise<unknown>): Promise<boolean> {
+  private async edit(operation: () => Promise<unknown>): Promise<void> {
     this._isUpdating = true;
     try {
       await operation();
-      return true;
     } catch (e) {
       this.showError(e);
-      return false;
     } finally {
       this._isUpdating = false;
       // Refresh after a delay to let the indexer catch up
