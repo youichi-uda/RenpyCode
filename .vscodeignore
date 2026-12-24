@@ -8,3 +8,10 @@ node_modules/
 .vscode/
 out/extension.js.map
 promotion/
+
+# Not part of the extension
+**/*.map
+coverage/
+docs/
+*-reply-*.md
+test-checklist.md
