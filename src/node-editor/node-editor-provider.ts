@@ -338,7 +338,7 @@ export class NodeEditorProvider {
     }
     const button = localize('Delete', '削除');
     const list = names.length > 5 ? `${names.slice(0, 5).join(', ')}, …` : names.join(', ');
-    return button === await vscode.window.showWarningMessage(
+    const answer = await vscode.window.showWarningMessage(
       names.length === 1
         ? localize(`Delete the label "${list}"?`, `ラベル「${list}」を削除しますか？`)
         : localize(`Delete ${names.length} labels? (${list})`, `${names.length} 個のラベルを削除しますか？（${list}）`),
@@ -351,6 +351,9 @@ export class NodeEditorProvider {
       },
       button,
     );
+    // The question took the keyboard; Ctrl+Z has to reach the editor again.
+    this._panel?.reveal();
+    return answer === button;
   }
 
   private showError(e: unknown): void {
